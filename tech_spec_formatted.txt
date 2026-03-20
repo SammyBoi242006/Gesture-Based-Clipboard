@@ -1,0 +1,155 @@
+﻿
+
+
+
+1. Project Overview
+The Gesture-Based Cross-Device Clipboard is an Android application that enables two phones to share screenshots with each other using nothing but hand gestures. There are no buttons to press, no menus to navigate, and no cloud accounts required. Both devices run identical software and communicate directly over local WiFi and Bluetooth using Google's Nearby Connections API.
+
+The core idea is simple: your front camera is always watching your hand. When you make a fist, the app captures your entire screen and transfers it wirelessly to any connected nearby device within seconds. When you open your palm, the app signals that it is ready to receive and resets any pending state. The entire pipeline â€” from gesture detection to screen capture to wireless transfer â€” runs entirely on-device with no internet connection required.
+
+1.1 Core User Flow
+The interaction is designed to feel like a physical, spatial action rather than a software operation:
+
+Both users open the app on their respective devices
+Both devices simultaneously advertise their presence and scan for nearby peers
+They discover each other automatically and connect â€” no pairing codes or confirmations
+User A holds their fist up to the front camera for roughly half a second
+The app captures User A's screen and sends it to User B's device instantly
+User B sees the screenshot appear on their screen in a card overlay
+Either user can open their palm to reset the state and prepare for the next transfer
+
+1.2 Design Philosophy
+
+
+
+2. Application Architecture
+The app follows a clean unidirectional data flow architecture using MVVM (Model-View-ViewModel) with Hilt dependency injection. Every component has a single, clearly defined responsibility and communicates through Kotlin StateFlow and coroutines.
+
+2.1 Layer Structure
+
+2.2 Data Flow
+The data flows in one direction through the stack:
+
+Camera frame arrives from CameraX ImageAnalysis use case
+Frame is converted to Bitmap and passed to GestureDetectorService.processFrame()
+MediaPipe processes the frame asynchronously and calls the result listener
+GestureDetectorService debounces the result over 8 consecutive frames and emits to gestureFlow
+MainViewModel collects gestureFlow and calls handleGesture()
+handleGesture() triggers either triggerCaptureAndSend() or onOpenPalmDetected()
+ScreenCaptureService captures the screen and returns a ScreenshotPayload
+NearbyConnectionManager.sendScreenshot() sends the payload to all connected peers
+The receiving device's NearbyConnectionManager emits to receivedScreenshots flow
+MainViewModel collects this and updates UiState.transferState to ReceiveSuccess
+MainScreen observes uiState and shows the ReceivedCard overlay
+
+
+3. Full Technology Stack
+
+3.1 Language & Build
+
+3.2 UI & Jetpack
+
+3.3 Camera & Gesture Recognition
+
+3.4 Networking
+
+3.5 Dependency Injection
+
+
+4. Component Deep Dives
+4.1 GestureDetectorService
+This singleton service wraps MediaPipe's GestureRecognizer and is the brain of gesture detection. It runs in LIVE_STREAM mode, which means it processes frames asynchronously without blocking the camera thread.
+
+Initialization
+The service loads the gesture_recognizer.task model file from the app's assets folder at startup. It configures a minimum confidence threshold of 0.72 to filter out uncertain detections. The recognizer is set to track one hand at a time.
+
+Debouncing
+Raw gesture classification from a single camera frame is unreliable â€” a hand moving between gestures will briefly pass through intermediate states. To solve this, the service requires 8 consecutive frames showing the same gesture before emitting it downstream. This prevents false triggers and gives a natural "hold your gesture for half a second" feel.
+
+Gesture Mapping
+
+4.2 CameraManager
+CameraManager owns the CameraX lifecycle. It sets up two use cases simultaneously: a Preview use case that renders the live camera feed to the PreviewView visible in the UI, and an ImageAnalysis use case that feeds every frame to GestureDetectorService on a dedicated background executor thread.
+
+Key configuration decisions: frames are captured in RGBA_8888 format for direct Bitmap conversion, the backpressure strategy is STRATEGY_KEEP_ONLY_LATEST so the gesture detector always sees the most recent frame rather than building a queue, and the aspect ratio is 4:3 to match the portrait orientation of a front-facing selfie camera.
+
+4.3 NearbyConnectionManager
+This singleton manages the entire Nearby Connections API lifecycle. Every device simultaneously calls startAdvertising() and startDiscovery() on startup. This means any two devices running the app will find each other automatically without either device needing to decide upfront whether it is a sender or receiver.
+
+Connection Flow
+Device A discovers Device B via endpointDiscoveryCallback.onEndpointFound()
+Device A automatically calls requestConnection() on Device B's endpoint
+Device B's connectionLifecycleCallback.onConnectionInitiated() fires
+Device B calls acceptConnection() â€” no user confirmation required
+Both devices receive onConnectionResult() with STATUS_OK
+PeerDevice state is updated to CONNECTED in the peers StateFlow
+
+Payload Transfer
+Screenshots are sent as BYTES payloads containing the JPEG-compressed bitmap data. The receiving side assembles the bytes in onPayloadReceived(), then on PayloadTransferUpdate.Status.SUCCESS the bytes are decoded back into a Bitmap and emitted through the receivedScreenshots Channel flow to the ViewModel.
+
+4.4 MainViewModel â€” State Machine
+The ViewModel is the single source of truth for all UI state. It exposes one UiState data class that the MainScreen observes. The transfer state follows a sealed class hierarchy:
+
+Idle â€” waiting for gesture, no active operation
+CapturingScreen â€” fist detected, screen capture in progress
+Sending(progressPercent, targetDevice) â€” payload being transmitted
+SendSuccess(payload, target) â€” transfer complete on sender side
+ReceiveSuccess(screenshot) â€” screenshot received and ready to display
+Error(message) â€” something went wrong â€” displayed in the UI ring
+
+A 3-second gesture cooldown prevents accidental double-triggering. After any gesture fires an action, the ViewModel ignores further gesture events for 3 seconds before becoming responsive again.
+
+4.5 ScreenCaptureService
+This is an Android Foreground Service that uses the MediaProjection API to capture the device screen. It requires the user to grant a one-time MediaProjection permission on first launch, which is requested via a system dialog. Once granted, the service can capture the screen silently in the background at any time the ViewModel calls captureScreenshot().
+
+The capture result is returned as a ScreenshotPayload containing both the raw Bitmap and a JPEG-compressed ByteArray ready for transmission over Nearby Connections.
+
+
+5. UI Screens & Navigation
+5.1 Navigation Graph
+The app has three screens in a linear navigation graph:
+
+PermissionsScreen â€” requests all required runtime permissions before anything else can proceed
+MainScreen â€” the primary screen where all gesture, camera, and transfer activity happens
+GalleryScreen â€” browses previously received screenshots
+
+The RoleSelectionScreen that existed in the original design has been removed. Since both devices behave identically and the gesture determines the action, there is no longer a concept of a dedicated sender or receiver role.
+
+5.2 MainScreen Layout
+MainScreen is a layered Box composable. From back to front:
+
+Full-screen camera PreviewView via AndroidView â€” shows live front camera feed
+Semi-transparent black overlay at 30% opacity â€” makes UI elements readable over the camera
+Top bar â€” connection status pill on the left, gallery button on the right
+GestureRingDisplay centred on screen â€” large animated ring that pulses and changes colour based on detected gesture and transfer state
+BottomHintPanel â€” rounded card at the bottom showing gesture hints and live feedback text
+ReceivedCard â€” slides up from the bottom when a screenshot arrives
+
+5.3 Gesture Ring
+The central visual element is a large circular ring that communicates state at a glance:
+
+
+
+6. Permissions & Requirements
+6.1 Runtime Permissions Required
+
+6.2 Device Requirements
+Android 8.0 (API 26) or higher
+Front-facing camera
+Bluetooth and WiFi hardware â€” both must be enabled
+Both devices must be in physical proximity (Nearby Connections works up to ~100m but works best under 30m)
+Both devices must have the app installed
+
+
+7. Known Issues & Limitations
+7.1 Current Limitations
+MediaPipe gesture recognition accuracy decreases in low-light conditions â€” the front camera needs reasonable lighting
+Only one screenshot can be in-flight at a time â€” making a second fist gesture while a transfer is in progress is ignored due to the 3-second cooldown
+Screenshots are sent as full JPEG-compressed images â€” very large screens or high-density displays may produce large payloads that take several seconds to transfer
+The app currently sends to all connected peers simultaneously â€” there is no UI to select a specific target device
+Gallery save functionality is a placeholder â€” the Save button is present in the UI but not yet implemented
+
+7.2 Bug: Camera Not Starting (Fixed in Latest Revision)
+
+8. Complete File Map
+

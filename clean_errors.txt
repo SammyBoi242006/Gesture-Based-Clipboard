@@ -1,0 +1,7 @@
+﻿.\gradlew.bat : e: file
+  ed: (e: file:///C:   
+e: file:///C:/Users/Sam
+e: file:///C:/Users/Sam
+e: file:///C:/Users/Sam
+e: file:///C:/Users/Sam
+FAILURE: Build failed 
