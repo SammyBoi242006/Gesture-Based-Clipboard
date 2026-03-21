@@ -55,6 +55,23 @@ class GestureMonitorService : LifecycleService() {
 
         setupLifecycleObserver()
         startMonitoring()
+        observeControlMessages()
+        
+        // Ensure connectivity is active in background
+        nearbyConnectionManager.startConnectionSync()
+    }
+
+    private fun observeControlMessages() {
+        serviceScope.launch {
+            nearbyConnectionManager.controlMessages.collect { (endpointId, bytes) ->
+                if (ControlMessage.isRequest(bytes)) {
+                    Log.d(TAG, "Received REQUEST_CONTENT from $endpointId")
+                    if (pendingScreenshot != null) {
+                        sendPendingScreenshot(listOf(PeerDevice(endpointId, "Requester", ConnectionState.CONNECTED)))
+                    }
+                }
+            }
+        }
     }
 
     private fun setupLifecycleObserver() {
@@ -135,17 +152,21 @@ class GestureMonitorService : LifecycleService() {
     }
 
     private fun handleBackgroundPalm() {
-        Log.d(TAG, "OPEN_PALM gesture detected in background! Starting sync...")
+        Log.d(TAG, "OPEN_PALM gesture detected in background! Requesting content from trusted peers...")
         nearbyConnectionManager.startAdvertising()
         nearbyConnectionManager.startDiscovery()
-        showEventNotification("Syncing for nearby devices...")
+        showEventNotification("Requesting content from nearby devices...")
         
-        // Check for connection and send pending
         serviceScope.launch {
-            delay(5000)
-            val connectedPeers = nearbyConnectionManager.getConnectedPeers()
-            if (connectedPeers.isNotEmpty() && pendingScreenshot != null) {
-                sendPendingScreenshot(connectedPeers)
+            // Give some time for discovery if not connected
+            delay(2000)
+            val trustedPeers = nearbyConnectionManager.getConnectedPeers().filter { it.isTrusted }
+            if (trustedPeers.isNotEmpty()) {
+                trustedPeers.forEach { peer ->
+                    nearbyConnectionManager.sendControlMessage(peer.endpointId, ControlMessage.REQUEST_CONTENT)
+                }
+            } else {
+                Log.d(TAG, "No trusted peers connected to request from.")
             }
         }
     }

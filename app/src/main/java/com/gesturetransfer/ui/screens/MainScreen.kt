@@ -12,6 +12,7 @@ import androidx.compose.animation.*
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -139,6 +140,7 @@ fun MainScreen(
                 peers = uiState.peers,
                 status = uiState.connectionStatus
             )
+
             IconButton(onClick = onNavigateToGallery) {
                 Icon(Icons.Default.PhotoLibrary, "Gallery", tint = Color.White)
             }
@@ -180,6 +182,8 @@ fun MainScreen(
                 }
                 BottomHintPanel(
                     uiState = uiState,
+                    onConnect = { viewModel.connectToPeer(it) },
+                    onTrust = { viewModel.trustDevice(it) },
                     modifier = Modifier
                 )
             }
@@ -221,15 +225,22 @@ private fun PermissionCard(onGrant: () -> Unit) {
 @Composable
 private fun ConnectionPill(peers: List<PeerDevice>, status: String) {
     val connected = peers.count { it.connectionState == ConnectionState.CONNECTED }
-    val color = if (connected > 0) Color(0xFF4CAF50) else Color(0xFFFF9800)
+    val trustedConnected = peers.count { it.connectionState == ConnectionState.CONNECTED && it.isTrusted }
+    val color = when {
+        trustedConnected > 0 -> Color(0xFF4CAF50) // Green
+        connected > 0 -> Color(0xFF2196F3)        // Blue
+        else -> Color(0xFFFF9800)                 // Orange
+    }
 
     Row(
         modifier = Modifier
+            .defaultMinSize(minWidth = 100.dp)
             .clip(RoundedCornerShape(50))
-            .background(Color.Black.copy(alpha = 0.55f))
-            .padding(horizontal = 12.dp, vertical = 6.dp),
+            .background(Color.Black.copy(alpha = 0.7f))
+            .border(1.5.dp, color, RoundedCornerShape(50))
+            .padding(horizontal = 14.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp)
+        horizontalArrangement = Arrangement.Center
     ) {
         Box(
             Modifier
@@ -237,11 +248,62 @@ private fun ConnectionPill(peers: List<PeerDevice>, status: String) {
                 .clip(CircleShape)
                 .background(color)
         )
+        Spacer(Modifier.width(8.dp))
         Text(
-            text = if (connected > 0) "$connected device(s) connected" else status,
+            text = when {
+                connected > 0 -> {
+                    if (trustedConnected > 0) "$trustedConnected Trusted" else "$connected Connected"
+                }
+                status.isNotBlank() -> status
+                else -> "Searching..."
+            },
             color = Color.White,
-            fontSize = 12.sp
+            fontWeight = FontWeight.Bold,
+            fontSize = 13.sp
         )
+    }
+}
+
+
+@Composable
+private fun DeviceItem(
+    peer: PeerDevice,
+    onConnect: (String) -> Unit,
+    onTrust: (String) -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
+            .padding(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(peer.name, fontWeight = FontWeight.SemiBold)
+            Text(
+                text = when (peer.connectionState) {
+                    ConnectionState.DISCOVERED -> "Not connected"
+                    ConnectionState.CONNECTING -> "Connecting..."
+                    ConnectionState.CONNECTED -> if (peer.isTrusted) "Trusted" else "Connected (Untrusted)"
+                    else -> peer.connectionState.name
+                },
+                style = MaterialTheme.typography.bodySmall
+            )
+        }
+        
+        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            if (peer.connectionState == ConnectionState.DISCOVERED) {
+                Button(onClick = { onConnect(peer.endpointId) }, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)) {
+                    Text("Connect", fontSize = 12.sp)
+                }
+            } else if (peer.connectionState == ConnectionState.CONNECTED && !peer.isTrusted) {
+                Button(onClick = { onTrust(peer.endpointId) }, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)) {
+                    Text("Trust", fontSize = 12.sp)
+                }
+            }
+        }
     }
 }
 
@@ -329,17 +391,77 @@ private fun GestureRingDisplay(
 // ── Bottom hint panel ───────────────────────────────────────────────────────
 
 @Composable
-private fun BottomHintPanel(uiState: MainViewModel.UiState, modifier: Modifier = Modifier) {
+private fun BottomHintPanel(
+    uiState: MainViewModel.UiState, 
+    onConnect: (String) -> Unit,
+    onTrust: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var isExpanded by remember { mutableStateOf(false) }
+    
     Column(
         modifier = modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
-            .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.93f))
+            .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.95f))
             .navigationBarsPadding()
             .padding(horizontal = 24.dp, vertical = 20.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        // DISCOVERY BAR
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { isExpanded = !isExpanded }
+                .padding(vertical = 4.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                val infiniteTransition = rememberInfiniteTransition(label = "pulse")
+                val alpha by infiniteTransition.animateFloat(
+                    initialValue = 0.3f,
+                    targetValue = 1f,
+                    animationSpec = infiniteRepeatable(
+                        animation = tween(1000, easing = LinearEasing),
+                        repeatMode = RepeatMode.Reverse
+                    ),
+                    label = "alpha"
+                )
+                
+                Box(
+                    modifier = Modifier
+                        .size(10.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.primary.copy(alpha = alpha))
+                )
+                Spacer(Modifier.width(12.dp))
+                Text(
+                    text = if (uiState.peers.isNotEmpty()) "Found ${uiState.peers.size} devices nearby" else "Searching for devices...",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+            Icon(
+                if (isExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                contentDescription = if (isExpanded) "Collapse" else "Expand"
+            )
+        }
+
+        if (isExpanded || uiState.peers.any { it.connectionState == ConnectionState.DISCOVERED }) {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                uiState.peers.forEach { peer ->
+                    DeviceItem(peer, onConnect, onTrust)
+                }
+            }
+        }
+
+        HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+
         // Gesture hint row
         Row(
             horizontalArrangement = Arrangement.spacedBy(24.dp),
@@ -352,7 +474,7 @@ private fun BottomHintPanel(uiState: MainViewModel.UiState, modifier: Modifier =
                     .width(1.dp),
                 color = MaterialTheme.colorScheme.outlineVariant
             )
-            GestureHint(emoji = "🖐", label = "Open Palm", sublabel = "Ready / Reset")
+            GestureHint(emoji = "🖐", label = "Open Palm", sublabel = "Request from others")
         }
 
         Spacer(Modifier.height(4.dp))
@@ -360,7 +482,7 @@ private fun BottomHintPanel(uiState: MainViewModel.UiState, modifier: Modifier =
         // Live gesture feedback
         val hint = when (uiState.lastGesture) {
             HandGesture.FIST      -> "✊ Fist detected — capturing & sending..."
-            HandGesture.OPEN_PALM -> "🖐 Ready to receive"
+            HandGesture.OPEN_PALM -> "🖐 Palm detected — requesting content..."
             else                  -> "Show your hand to the camera"
         }
         Text(

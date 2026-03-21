@@ -4,6 +4,7 @@ import android.content.Context
 import com.gesturetransfer.service.gesture.CameraManager
 import com.gesturetransfer.service.gesture.GestureDetectorService
 import com.gesturetransfer.service.network.NearbyConnectionManager
+import com.gesturetransfer.util.PreferenceManager
 import dagger.Module
 import dagger.Provides
 import dagger.hilt.InstallIn
@@ -30,7 +31,14 @@ object AppModule {
 
     @Provides
     @Singleton
-    fun provideNearbyConnectionManager(
+    fun providePreferenceManager(
         @ApplicationContext context: Context
-    ): NearbyConnectionManager = NearbyConnectionManager(context)
+    ): PreferenceManager = PreferenceManager(context)
+
+    @Provides
+    @Singleton
+    fun provideNearbyConnectionManager(
+        @ApplicationContext context: Context,
+        preferenceManager: PreferenceManager
+    ): NearbyConnectionManager = NearbyConnectionManager(context, preferenceManager)
 }

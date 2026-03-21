@@ -16,18 +16,21 @@ import kotlinx.coroutines.flow.receiveAsFlow
 import java.io.ByteArrayInputStream
 import javax.inject.Inject
 import javax.inject.Singleton
+import com.gesturetransfer.util.PreferenceManager
+import com.gesturetransfer.model.ControlMessage
 
 /**
  * Manages all Nearby Connections API interactions.
  */
 @Singleton
 class NearbyConnectionManager @Inject constructor(
-    private val context: Context
+    private val context: Context,
+    private val preferenceManager: PreferenceManager
 ) {
     companion object {
         private const val TAG = "NearbyConnectionManager"
         private const val SERVICE_ID = "com.gesturetransfer.nearby"
-        private val STRATEGY = Strategy.P2P_STAR
+        private val STRATEGY = Strategy.P2P_CLUSTER
         private val LOCAL_DEVICE_NAME = android.os.Build.MODEL
     }
 
@@ -98,6 +101,16 @@ class NearbyConnectionManager @Inject constructor(
         connectionsClient.stopDiscovery()
     }
 
+    fun startConnectionSync() {
+        startAdvertising()
+        startDiscovery()
+    }
+
+    fun stopNearbySync() {
+        stopAdvertising()
+        stopDiscovery()
+    }
+
     fun requestConnection(endpointId: String) {
         updatePeerState(endpointId, ConnectionState.CONNECTING)
         connectionsClient.requestConnection(
@@ -137,14 +150,23 @@ class NearbyConnectionManager @Inject constructor(
 
     private val connectionLifecycleCallback = object : ConnectionLifecycleCallback() {
         override fun onConnectionInitiated(endpointId: String, info: ConnectionInfo) {
+            val isTrusted = preferenceManager.isDeviceTrusted(info.endpointName)
             updatePeer(
                 PeerDevice(
                     endpointId = endpointId,
                     name = info.endpointName,
-                    connectionState = ConnectionState.CONNECTING
+                    connectionState = ConnectionState.CONNECTING,
+                    isTrusted = isTrusted
                 )
             )
-            connectionsClient.acceptConnection(endpointId, payloadCallback)
+            // Automatically accept if trusted
+            if (isTrusted) {
+                connectionsClient.acceptConnection(endpointId, payloadCallback)
+            } else {
+                // For non-trusted, we might want to manually accept via UI
+                // For now, let's still accept to allow the pairing process
+                connectionsClient.acceptConnection(endpointId, payloadCallback)
+            }
         }
 
         override fun onConnectionResult(endpointId: String, result: ConnectionResolution) {
@@ -157,20 +179,34 @@ class NearbyConnectionManager @Inject constructor(
         }
 
         override fun onDisconnected(endpointId: String) {
+            val peer = _peers.value[endpointId]
             updatePeerState(endpointId, ConnectionState.DISCONNECTED)
-            _connectionStatus.value = "Disconnected from ${getPeerName(endpointId)}"
+            _connectionStatus.value = "Disconnected from ${peer?.name ?: endpointId}"
+            
+            // Auto-reconnect if trusted
+            if (peer?.isTrusted == true) {
+                Log.d(TAG, "Trusted peer disconnected: ${peer.name}. Attempting rediscovery.")
+                startDiscovery()
+            }
         }
     }
 
     private val endpointDiscoveryCallback = object : EndpointDiscoveryCallback() {
         override fun onEndpointFound(endpointId: String, info: DiscoveredEndpointInfo) {
+            val isTrusted = preferenceManager.isDeviceTrusted(info.endpointName)
             updatePeer(
                 PeerDevice(
                     endpointId = endpointId,
                     name = info.endpointName,
-                    connectionState = ConnectionState.DISCOVERED
+                    connectionState = ConnectionState.DISCOVERED,
+                    isTrusted = isTrusted
                 )
             )
+            // Auto-connect if trusted
+            if (isTrusted) {
+                Log.d(TAG, "Found trusted peer: ${info.endpointName}. Connecting...")
+                requestConnection(endpointId)
+            }
         }
 
         override fun onEndpointLost(endpointId: String) {
@@ -201,10 +237,19 @@ class NearbyConnectionManager @Inject constructor(
         }
     }
 
+    private val _controlMessages = Channel<Pair<String, ByteArray>>(Channel.BUFFERED)
+    val controlMessages = _controlMessages.receiveAsFlow()
+
     private fun finalizeReceivedPayload(payloadId: Long) {
         val bytes = incomingPayloadChunks.remove(payloadId) ?: return
         val senderEndpointId = payloadSenderMap.remove(payloadId) ?: "unknown"
         val senderName = getPeerName(senderEndpointId)
+
+        // Check if it's a control message
+        if (ControlMessage.isRequest(bytes)) {
+            _controlMessages.trySend(senderEndpointId to bytes)
+            return
+        }
 
         val bitmap = android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
             ?: return
@@ -217,6 +262,16 @@ class NearbyConnectionManager @Inject constructor(
         )
 
         _receivedScreenshots.trySend(screenshot)
+    }
+
+    fun sendControlMessage(endpointId: String, message: ByteArray) {
+        connectionsClient.sendPayload(endpointId, Payload.fromBytes(message))
+    }
+
+    fun trustDevice(endpointId: String) {
+        val peer = _peers.value[endpointId] ?: return
+        preferenceManager.trustDevice(peer.name)
+        updatePeer(peer.copy(isTrusted = true))
     }
 
     private fun updatePeer(peer: PeerDevice) {

@@ -64,6 +64,7 @@ class MainViewModel @Inject constructor(
         observeNearbyPeers()
         observeNearbyStatus()
         observeReceivedScreenshots()
+        observeControlMessages()
     }
 
     fun startSession() {
@@ -77,29 +78,20 @@ class MainViewModel @Inject constructor(
             Log.e(TAG, "Failed to start GestureMonitorService", e)
         }
 
-        // Discovery and Advertising no longer start automatically
+        // Start discovery/advertising automatically to find trusted peers
+        startNearbySync()
         startGestureObservation()
     }
 
     fun startNearbySync() {
         if (_uiState.value.isNearbySyncing) return
-        _uiState.update { it.copy(isNearbySyncing = true, connectionStatus = "Syncing...") }
-        nearbyConnectionManager.startAdvertising()
-        nearbyConnectionManager.startDiscovery()
-        
-        // Auto-stop sync after 30 seconds if no connection
-        viewModelScope.launch {
-            delay(30_000)
-            if (nearbyConnectionManager.getConnectedPeers().isEmpty()) {
-                stopNearbySync()
-            }
-        }
+        _uiState.update { it.copy(isNearbySyncing = true, connectionStatus = "Searching...") }
+        nearbyConnectionManager.startConnectionSync()
     }
 
     fun stopNearbySync() {
         _uiState.update { it.copy(isNearbySyncing = false, connectionStatus = "Idle") }
-        nearbyConnectionManager.stopAdvertising()
-        nearbyConnectionManager.stopDiscovery()
+        nearbyConnectionManager.stopNearbySync()
     }
 
     fun stopSession() {
@@ -197,7 +189,14 @@ class MainViewModel @Inject constructor(
     private fun onOpenPalmDetected() {
         startCooldown()
         startNearbySync()
-        Log.d(TAG, "Open palm: Starting nearby sync")
+        Log.d(TAG, "Open palm: Sending content request to trusted peers")
+        viewModelScope.launch {
+            delay(1000)
+            val trustedPeers = nearbyConnectionManager.getConnectedPeers().filter { it.isTrusted }
+            trustedPeers.forEach { peer ->
+                nearbyConnectionManager.sendControlMessage(peer.endpointId, ControlMessage.REQUEST_CONTENT)
+            }
+        }
     }
 
     fun saveToGallery(screenshot: ReceivedScreenshot) {
@@ -239,6 +238,10 @@ class MainViewModel @Inject constructor(
 
     fun connectToPeer(endpointId: String) {
         nearbyConnectionManager.requestConnection(endpointId)
+    }
+
+    fun trustDevice(endpointId: String) {
+        nearbyConnectionManager.trustDevice(endpointId)
     }
 
     fun updatePermissions(state: AppPermissionState) {
@@ -294,6 +297,19 @@ class MainViewModel @Inject constructor(
         viewModelScope.launch {
             delay(GESTURE_COOLDOWN_MS)
             gestureCooldownActive = false
+        }
+    }
+
+    private fun observeControlMessages() {
+        viewModelScope.launch {
+            nearbyConnectionManager.controlMessages.collect { (endpointId, bytes) ->
+                if (ControlMessage.isRequest(bytes)) {
+                    Log.d(TAG, "MainViewModel: Received REQUEST_CONTENT from $endpointId")
+                    if (pendingScreenshot != null) {
+                        sendPendingScreenshot(listOf(PeerDevice(endpointId, "Requester", ConnectionState.CONNECTED)))
+                    }
+                }
+            }
         }
     }
 

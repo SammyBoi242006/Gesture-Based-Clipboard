@@ -71,7 +71,8 @@ data class ReceivedScreenshot(
 data class PeerDevice(
     val endpointId: String,
     val name: String,
-    val connectionState: ConnectionState = ConnectionState.DISCOVERED
+    val connectionState: ConnectionState = ConnectionState.DISCOVERED,
+    val isTrusted: Boolean = false
 )
 
 enum class ConnectionState {
@@ -108,4 +109,18 @@ data class AppPermissionState(
 
     val nearbyReady: Boolean
         get() = locationGranted && bluetoothGranted
+}
+
+// ─────────────────────────────────────────────
+// Control Protocol
+// ─────────────────────────────────────────────
+
+object ControlMessage {
+    /** Request the pending screenshot from the peer */
+    val REQUEST_CONTENT = byteArrayOf(0x01)
+    
+    fun isRequest(bytes: ByteArray?): Boolean {
+        if (bytes == null || bytes.size != 1) return false
+        return bytes[0] == REQUEST_CONTENT[0]
+    }
 }
